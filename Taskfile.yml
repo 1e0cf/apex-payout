@@ -1,0 +1,107 @@
+version: "3"
+
+vars:
+  COMPOSE_DEV: docker compose -f deployments/compose/docker-compose.local.yml
+  COMPOSE_PROD: docker compose -f deployments/compose/docker-compose.prod.yml
+  PYTHON: uv run python manage.py
+
+tasks:
+  infra:up:
+    desc: Start infrastructure (DB, Redis)
+    aliases: [up]
+    cmds:
+      - "{{.COMPOSE_DEV}} up postgres redis -d"
+
+  infra:down:
+    desc: Stop all dev containers
+    aliases: [down]
+    cmds:
+      - "{{.COMPOSE_DEV}} down"
+
+  app:run:
+    desc: Run application locally with hot-reload
+    aliases: [r, run]
+    deps: [infra:up, run-web, run-worker, run-beat]
+
+  run-web:
+    internal: true
+    cmds:
+      - "{{.PYTHON}} runserver 0.0.0.0:8000"
+
+  run-worker:
+    internal: true
+    cmds:
+      - "uv run watchmedo auto-restart --directory=./apps --pattern='*.py' --recursive -- uv run celery -A config worker -l info"
+
+  run-beat:
+    internal: true
+    cmds:
+      - "uv run celery -A config beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler"
+
+  app:docker:
+    desc: Run application in Docker with hot-reload
+    aliases: [d, docker]
+    cmds:
+      - "{{.COMPOSE_DEV}} up web celery_worker celery_beat --abort-on-container-exit"
+
+  migrate:
+    desc: Apply database migrations
+    aliases: [m, mig]
+    deps: [infra:up]
+    cmds:
+      - "{{.PYTHON}} migrate"
+
+  makemigrations:
+    desc: Create new migrations
+    aliases: [mm]
+    cmds:
+      - "{{.PYTHON}} makemigrations"
+
+  test:
+    desc: Run tests
+    aliases: [t]
+    cmds:
+      - "uv run pytest"
+
+  lint:
+    desc: Check code quality
+    aliases: [l]
+    cmds:
+      - "uv run ruff check ."
+      - "uv run mypy apps/"
+
+  format:
+    desc: Format code
+    aliases: [f]
+    cmds:
+      - "uv run black ."
+      - "uv run ruff check . --fix"
+
+  check:
+    desc: Run all quality checks
+    aliases: [c]
+    cmds:
+      - task: format
+      - task: lint
+      - task: test
+
+  prod:up:
+    desc: Start production environment
+    cmds:
+      - "{{.COMPOSE_PROD}} up -d --build"
+
+  prod:down:
+    desc: Stop production environment
+    cmds:
+      - "{{.COMPOSE_PROD}} down"
+
+  install:
+    desc: Install dependencies
+    cmds:
+      - "uv sync"
+
+  shell:
+    desc: Run Django shell
+    aliases: [s, sh]
+    cmds:
+      - "{{.PYTHON}} shell_plus"

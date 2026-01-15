@@ -1,0 +1,113 @@
+version: "3.8"
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: apexpayout-postgres
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=64MB"
+      - "-c"
+      - "work_mem=2MB"
+      - "-c"
+      - "maintenance_work_mem=32MB"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data/
+    environment:
+      - POSTGRES_DB=payout_db
+      - POSTGRES_USER=payout_user
+      - POSTGRES_PASSWORD=payout_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payout_user -d payout_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    ports:
+      - 5432:5432
+
+  redis:
+    image: redis:7-alpine
+    container_name: apexpayout-redis
+    command: redis-server --appendonly yes --save 60 1 --maxmemory 50mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    ports:
+      - 6379:6379
+
+  backend:
+    container_name: apexpayout-backend
+    build:
+      context: ../../
+      dockerfile: deployments/docker/local.Dockerfile
+    command: python manage.py runserver 0.0.0.0:8000
+    volumes:
+      - ../../:/app
+      - /app/.venv
+    ports:
+      - "8000:8000"
+    env_file:
+      - ../../.env
+    environment:
+      - DATABASE_URL=postgres://payout_user:payout_password@postgres:5432/payout_db
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery:
+    container_name: apexpayout-celery
+    build:
+      context: ../../
+      dockerfile: deployments/docker/local.Dockerfile
+    command: watchmedo auto-restart --directory=./ --pattern='*.py' --recursive -- celery -A config worker -l info --concurrency 1 --max-tasks-per-child 10
+    volumes:
+      - ../../:/app
+      - /app/.venv
+    env_file:
+      - ../../.env
+    environment:
+      - DATABASE_URL=postgres://payout_user:payout_password@postgres:5432/payout_db
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  celery_beat:
+    container_name: apexpayout-celery_beat
+    build:
+      context: ../../
+      dockerfile: deployments/docker/local.Dockerfile
+    command: celery -A config beat -l info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    volumes:
+      - ../../:/app
+      - /app/.venv
+    env_file:
+      - ../../.env
+    environment:
+      - DATABASE_URL=postgres://payout_user:payout_password@postgres:5432/payout_db
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
